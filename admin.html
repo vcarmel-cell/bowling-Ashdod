@@ -224,6 +224,7 @@ input[type="number"].score-input { text-align: center; padding: 8px 4px; font-we
       <a onclick="showPage('practice')" id="nav-practice"><span class="icon">&#x1F3B3;</span><span>ניקוד אישי</span></a>
       <a onclick="showPage('standings')" id="nav-standings"><span class="icon">&#x1F3C6;</span><span>דירוג וסטטיסטיקות</span></a>
       <a onclick="showPage('rsvps')" id="nav-rsvps"><span class="icon">&#x2705;</span><span>אישורי הגעה</span></a>
+      <a onclick="showPage('pins')" id="nav-pins"><span class="icon">&#x1F511;</span><span>קודים אישיים</span></a>
       <a onclick="showPage('questions')" id="nav-questions"><span class="icon">&#x1F4AC;</span><span>שאלות מבקרים</span></a>
       <a onclick="showPage('settings')" id="nav-settings"><span class="icon">&#x2699;&#xFE0F;</span><span>הגדרות</span></a>
     </div>
@@ -383,20 +384,21 @@ input[type="number"].score-input { text-align: center; padding: 8px 4px; font-we
         <thead><tr><th>שחקן</th><th>קבוצה</th><th>סטטוס</th><th>הערה</th><th>טלפון</th><th>עודכן</th><th></th></tr></thead>
         <tbody id="rsvps-tbody"><tr><td colspan="7" style="text-align:center; color:#94A3B8;">פתח את העמוד כדי לטעון</td></tr></tbody>
       </table></div></div>
-      <div class="card" id="pins-card">
-        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-          <h3 style="margin:0;">&#x1F511; קודים אישיים</h3>
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <button class="btn btn-success btn-sm" onclick="generateMissingPins()">צור קוד לכל מי שחסר</button>
-            <button class="btn btn-secondary btn-sm" onclick="copyAllPins()">העתק רשימה</button>
-          </div>
+    </div>
+
+    <!-- PLAYER PINS -->
+    <div id="page-pins" class="page">
+      <div class="page-header">
+        <div><h1>&#x1F511; קודים אישיים</h1><p>קוד בן 4 ספרות שכל שחקן מזין בטופס "אישור הגעה" בדף הציבור, כדי שלא ניתן יהיה לאשר בשם מישהו אחר</p></div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="btn btn-success" onclick="generateMissingPins()">צור קוד לכל מי שחסר</button>
+          <button class="btn btn-secondary" onclick="copyAllPins()">&#x1F4CB; העתק רשימה</button>
         </div>
-        <p style="font-size:12px; color:#94A3B8; margin-bottom:10px;">כל שחקן מזין את הקוד שלו בטופס אישור ההגעה, כדי שלא ניתן יהיה לאשר בשם מישהו אחר.</p>
-        <div class="table-wrap"><table>
-          <thead><tr><th>שחקן</th><th>קבוצה</th><th>קוד</th><th></th></tr></thead>
-          <tbody id="pins-tbody"></tbody>
-        </table></div>
       </div>
+      <div class="card"><div class="table-wrap"><table>
+        <thead><tr><th>שחקן</th><th>קבוצה</th><th>קוד</th><th></th></tr></thead>
+        <tbody id="pins-tbody"><tr><td colspan="4" style="text-align:center; color:#94A3B8;">פתח את העמוד כדי לטעון</td></tr></tbody>
+      </table></div></div>
     </div>
 
     <!-- VISITOR QUESTIONS -->
@@ -1085,6 +1087,7 @@ const RENDERERS = {
   practice: renderPracticePage,
   standings: renderStandings,
   rsvps: renderRsvps,
+  pins: renderPlayerPins,
   questions: renderVisitorQuestions,
   settings: renderSettings,
   'result-entry': null
@@ -3281,7 +3284,6 @@ async function renderRsvps() {
   const sel = document.getElementById('rsvps-date');
   const summary = document.getElementById('rsvps-summary');
   if (!tbody || !sel) return;
-  renderPlayerPins();
   // Round list: every scheduled date, newest first; default = the next
   // upcoming round (or the latest one if nothing is upcoming).
   const d = new Date();
@@ -3341,11 +3343,10 @@ async function renderRsvps() {
 let playerPins = {};
 
 async function renderPlayerPins() {
-  const card = document.getElementById('pins-card');
   const tbody = document.getElementById('pins-tbody');
-  if (!card || !tbody) return;
-  card.style.display = currentRole === 'admin' ? '' : 'none';
-  if (currentRole !== 'admin' || !fdb) return;
+  if (!tbody) return;
+  if (!fdb) { tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:#94A3B8;">אין חיבור לענן כרגע</td></tr>'; return; }
+  tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:#94A3B8;">טוען...</td></tr>';
   try {
     const snap = await fdb.collection('playerPins').get();
     playerPins = {};
@@ -3355,12 +3356,36 @@ async function renderPlayerPins() {
     return;
   }
   const players = [...DB.players].sort((a, b) => teamName(a.teamId).localeCompare(teamName(b.teamId), 'he') || (a.name || '').localeCompare(b.name || '', 'he'));
-  tbody.innerHTML = players.map(p => `<tr>
-    <td>${rsvpEsc(p.name)}</td>
-    <td>${p.teamId ? `<span class="color-dot" style="background:${teamColor(p.teamId)}"></span>${teamName(p.teamId)}` : '—'}</td>
-    <td dir="ltr" style="font-family:monospace; font-size:16px; font-weight:700; letter-spacing:2px;">${playerPins[p.id] || '<span style="color:#94A3B8; font-size:13px; letter-spacing:0;">אין קוד</span>'}</td>
-    <td><button class="btn btn-secondary btn-sm" onclick="resetPlayerPin('${rsvpEsc(p.id)}')">${playerPins[p.id] ? 'קוד חדש' : 'צור קוד'}</button></td>
-  </tr>`).join('') || '<tr><td colspan="4" style="text-align:center; color:#94A3B8;">אין שחקנים</td></tr>';
+  tbody.innerHTML = players.map(p => {
+    const id = rsvpEsc(p.id);
+    return `<tr>
+      <td>${rsvpEsc(p.name)}</td>
+      <td>${p.teamId ? `<span class="color-dot" style="background:${teamColor(p.teamId)}"></span>${teamName(p.teamId)}` : '—'}</td>
+      <td><input id="pin-input-${id}" type="text" inputmode="numeric" maxlength="4" value="${playerPins[p.id] || ''}" placeholder="אין קוד"
+        onkeydown="if(event.key==='Enter'){event.preventDefault();savePlayerPinManual('${id}');}"
+        style="width:90px; text-align:center; font-family:monospace; font-size:16px; font-weight:700; letter-spacing:3px; padding:5px; border-radius:6px; border:1px solid #CBD5E1;" dir="ltr"></td>
+      <td style="white-space:nowrap;">
+        <button class="btn btn-success btn-sm" onclick="savePlayerPinManual('${id}')">שמור</button>
+        <button class="btn btn-secondary btn-sm" onclick="resetPlayerPin('${id}')">&#x1F3B2; אקראי</button>
+      </td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="4" style="text-align:center; color:#94A3B8;">אין שחקנים</td></tr>';
+}
+
+// Saves a code typed by hand: exactly 4 digits, not used by another player.
+async function savePlayerPinManual(pid) {
+  const input = document.getElementById('pin-input-' + pid);
+  if (!input) return;
+  const pin = input.value.trim();
+  if (!/^[0-9]{4}$/.test(pin)) { toast('הקוד חייב להיות 4 ספרות'); input.focus(); return; }
+  if (playerPins[pid] === pin) { toast('הקוד לא השתנה'); return; }
+  const owner = Object.keys(playerPins).find(k => k !== pid && playerPins[k] === pin);
+  if (owner) { toast(`הקוד ${pin} כבר שייך ל${playerName(owner)}`); input.focus(); return; }
+  try {
+    await fbSet('playerPins', pid, { id: pid, playerId: pid, pin, updatedAt: new Date().toISOString() });
+    playerPins[pid] = pin;
+    toast(`✅ הקוד של ${playerName(pid)} עודכן ל-${pin}`);
+  } catch (e) { toast('שגיאה בשמירה: ' + e.message); }
 }
 
 function newUniquePin() {
