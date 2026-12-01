@@ -97,6 +97,28 @@ tr:last-child td { border-bottom: none; }
 }
 .config-msg { color: #B91C1C; max-width: 480px; margin: 40px auto; background: #fff; border-radius: 16px; border: 1px solid #FECACA; padding: 28px; }
 
+.rsvp-status-group { display: flex; gap: 8px; flex-wrap: wrap; }
+.rsvp-status-btn {
+  flex: 1; min-width: 90px; padding: 10px 12px; border-radius: 10px; cursor: pointer;
+  background: #fff; border: 1.5px solid #BAE6FD; color: #0369A1; font-family: inherit;
+  font-size: 14px; font-weight: 700;
+}
+.rsvp-status-btn[aria-pressed="true"][data-status="yes"] { background: #16A34A; border-color: #16A34A; color: #fff; }
+.rsvp-status-btn[aria-pressed="true"][data-status="maybe"] { background: #D97706; border-color: #D97706; color: #fff; }
+.rsvp-status-btn[aria-pressed="true"][data-status="no"] { background: #DC2626; border-color: #DC2626; color: #fff; }
+.rsvp-field { display: block; font-size: 13px; font-weight: 700; color: #0C4A6E; margin: 14px 0 6px; }
+.rsvp-input { width: 100%; padding: 9px 12px; border-radius: 8px; border: 1.5px solid #BAE6FD; font-family: inherit; font-size: 15px; color: #0C4A6E; background: #fff; }
+.rsvp-msg { margin-top: 12px; font-size: 14px; border-radius: 8px; padding: 10px 12px; display: none; }
+.rsvp-counts { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.rsvp-count { flex: 1; min-width: 80px; text-align: center; background: #F0F9FF; border-radius: 10px; padding: 10px 6px; }
+.rsvp-count strong { display: block; font-size: 22px; }
+.rsvp-count span { font-size: 12px; color: #0369A1; }
+.rsvp-pill { display: inline-block; padding: 2px 9px; border-radius: 20px; font-size: 12px; font-weight: 700; }
+.rsvp-pill.yes { background: #DCFCE7; color: #15803D; }
+.rsvp-pill.maybe { background: #FEF3C7; color: #B45309; }
+.rsvp-pill.no { background: #FEE2E2; color: #B91C1C; }
+.rsvp-pill.none { background: #F1F5F9; color: #64748B; }
+
 footer { text-align: center; padding: 20px; color: #7DD3FC; font-size: 12px; }
 
 @media (max-width: 600px) {
@@ -1036,6 +1058,7 @@ function renderContent(DB) {
       <div class="tab active" data-tab="standings" onclick="switchTab('standings')">&#x1F3C6; דירוג</div>
       <div class="tab" data-tab="teams" onclick="switchTab('teams')">&#x1F465; קבוצות</div>
       <div class="tab" data-tab="schedule" onclick="switchTab('schedule')">&#x1F4C5; משחקים קרובים</div>
+      <div class="tab" data-tab="rsvp" onclick="switchTab('rsvp')">&#x2705; אישור הגעה</div>
       <div class="tab" data-tab="results" onclick="switchTab('results')">&#x1F3AF; תוצאות אחרונות</div>
       <div class="tab" data-tab="charts" onclick="switchTab('charts')">&#x1F4CA; ניתוח גרפי</div>
     </div>
@@ -1256,6 +1279,10 @@ function renderContent(DB) {
       </div>
     </div>
 
+    <div class="section" id="section-rsvp">
+      <div id="rsvp-root"><div class="card"><p style="text-align:center;color:#94A3B8;">טוען...</p></div></div>
+    </div>
+
     <div class="section" id="section-results">
       ${resultRoundDates.length ? `
       <div class="card" style="margin-bottom:20px;">
@@ -1438,6 +1465,237 @@ function askPresetQuestion(q, autoAsk) {
   else document.getElementById('data-question-answer').style.display = 'none';
 }
 
+// ─── ROUND RSVP (אישור הגעה) ─────────────────────────────────────
+// Each player confirms (or declines) attendance for an upcoming round.
+// Stored in the `rsvps` collection, one doc per (date, player) — doc id
+// `${date}__${playerId}` — so answering again simply overwrites the old
+// answer. Someone not on any roster (a sub/guest) can sign up by name;
+// those get a `guest_…` id instead. admin.html shows the same collection
+// under "אישורי הגעה". Writes need auth (see firestore.rules), so this
+// page signs in anonymously on submit, same as saveAskedQuestion().
+let rsvpDB = null;
+let rsvpRows = [];
+let rsvpDate = null;
+let rsvpStatus = null;
+
+const RSVP_LABELS = { yes: 'מגיע', maybe: 'אולי', no: 'לא מגיע' };
+
+function escHtml(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function localTodayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// Upcoming round dates: scheduled, not completed, today or later.
+function rsvpUpcomingDates(DB) {
+  const today = localTodayStr();
+  return [...new Set(DB.schedule.filter(s => s.date && s.status !== 'completed' && s.date >= today).map(s => s.date))].sort();
+}
+
+function rsvpRoundInfo(DB, date) {
+  const rows = DB.schedule.filter(s => s.date === date);
+  const round = (rows.find(s => s.round) || {}).round || '';
+  const times = [...new Set(rows.map(s => s.time).filter(Boolean))].sort();
+  return { round, time: times[0] || '' };
+}
+
+async function initRsvp(DB) {
+  rsvpDB = DB;
+  const dates = rsvpUpcomingDates(DB);
+  rsvpDate = dates[0] || null;
+  await loadRsvpRows();
+}
+
+async function loadRsvpRows() {
+  rsvpRows = [];
+  if (rsvpDate && fdb) {
+    try {
+      const snap = await fdb.collection('rsvps').where('date', '==', rsvpDate).get();
+      rsvpRows = snap.docs.map(d => d.data());
+    } catch (e) {
+      console.warn('loadRsvpRows:', e.message);
+    }
+  }
+  renderRsvp();
+}
+
+function renderRsvp() {
+  const root = document.getElementById('rsvp-root');
+  if (!root || !rsvpDB) return;
+  const DB = rsvpDB;
+  const dates = rsvpUpcomingDates(DB);
+  if (!rsvpDate) {
+    root.innerHTML = `<div class="card"><div class="empty-state"><div class="empty-icon">&#x1F4C5;</div>אין כרגע מחזור מתוכנן. הטופס ייפתח ברגע שהמחזור הבא יופיע בלוח המשחקים.</div></div>`;
+    return;
+  }
+  const info = rsvpRoundInfo(DB, rsvpDate);
+  const savedPid = localStorage.getItem('rsvpPlayerId') || '';
+  const teamsWithPlayers = DB.teams.filter(t => DB.players.some(p => p.teamId === t.id));
+  const noTeam = DB.players.filter(p => !p.teamId || !DB.teams.some(t => t.id === p.teamId));
+  const byName = (a, b) => (a.name || '').localeCompare(b.name || '', 'he');
+  const opt = p => `<option value="${escHtml(p.id)}" ${p.id === savedPid ? 'selected' : ''}>${escHtml(p.name)}</option>`;
+  const playerOptions = teamsWithPlayers.map(t =>
+    `<optgroup label="${escHtml(t.name)}">${DB.players.filter(p => p.teamId === t.id).sort(byName).map(opt).join('')}</optgroup>`
+  ).join('') + (noTeam.length ? `<optgroup label="ללא קבוצה">${noTeam.sort(byName).map(opt).join('')}</optgroup>` : '');
+
+  const byPid = {};
+  rsvpRows.forEach(r => { if (r.playerId) byPid[r.playerId] = r; });
+  const guests = rsvpRows.filter(r => !r.playerId).sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+  const count = st => rsvpRows.filter(r => r.status === st).length;
+  const noAnswer = DB.players.filter(p => !byPid[p.id]).length;
+  const pill = r => r ? `<span class="rsvp-pill ${r.status}">${RSVP_LABELS[r.status] || '—'}</span>` : `<span class="rsvp-pill none">טרם אישר</span>`;
+  const statusOrder = { yes: 0, maybe: 1, no: 2 };
+  const teamCard = (title, color, players) => {
+    if (!players.length) return '';
+    const sorted = [...players].sort((a, b) => {
+      const sa = byPid[a.id] ? statusOrder[byPid[a.id].status] : 3, sb = byPid[b.id] ? statusOrder[byPid[b.id].status] : 3;
+      return sa - sb || byName(a, b);
+    });
+    const yes = players.filter(p => byPid[p.id] && byPid[p.id].status === 'yes').length;
+    return `<div class="card" style="padding:16px;">
+      <h3 style="font-size:15px; margin-bottom:10px;"><span class="color-dot" style="background:${escHtml(color)}"></span>${escHtml(title)} <span style="font-size:12px; color:#16A34A; font-weight:700;">· ${yes} מגיעים</span></h3>
+      <div class="table-wrap"><table><tbody>
+        ${sorted.map(p => `<tr><td>${escHtml(p.name)}${byPid[p.id] && byPid[p.id].note ? `<div style="font-size:12px; color:#64748B; white-space:normal;">${escHtml(byPid[p.id].note)}</div>` : ''}</td><td style="text-align:left;">${pill(byPid[p.id])}</td></tr>`).join('')}
+      </tbody></table></div>
+    </div>`;
+  };
+
+  root.innerHTML = `
+    <div class="card">
+      <h2>&#x2705; אישור הגעה למחזור${info.round ? ' ' + escHtml(info.round) : ''}</h2>
+      ${dates.length > 1 ? `
+        <label class="rsvp-field" for="rsvp-date">מחזור</label>
+        <select id="rsvp-date" class="rsvp-input" onchange="changeRsvpDate(this.value)">
+          ${dates.map(d => { const i = rsvpRoundInfo(DB, d); return `<option value="${d}" ${d === rsvpDate ? 'selected' : ''}>${fmtDate(d)}${i.round ? ' — ' + escHtml(i.round) : ''}</option>`; }).join('')}
+        </select>` : ''}
+      <p style="font-size:14px; color:#0369A1; font-weight:700;">${fmtDate(rsvpDate)}${info.time ? ' · ' + escHtml(info.time) : ''}</p>
+
+      <label class="rsvp-field" for="rsvp-player">שם השחקן</label>
+      <select id="rsvp-player" class="rsvp-input" onchange="onRsvpPlayerChange()">
+        <option value="">בחר את שמך...</option>
+        ${playerOptions}
+        <option value="__guest" ${savedPid === '__guest' ? 'selected' : ''}>לא ברשימה (מחליף / שחקן חדש)</option>
+      </select>
+      <div id="rsvp-guest-wrap" style="display:none;">
+        <label class="rsvp-field" for="rsvp-guest-name">שם מלא</label>
+        <input id="rsvp-guest-name" class="rsvp-input" type="text" maxlength="60" autocomplete="name">
+        <label class="rsvp-field" for="rsvp-guest-phone">טלפון</label>
+        <input id="rsvp-guest-phone" class="rsvp-input" type="tel" maxlength="20" autocomplete="tel" dir="ltr" style="text-align:right;">
+      </div>
+
+      <span class="rsvp-field" id="rsvp-status-label">מגיע?</span>
+      <div class="rsvp-status-group" role="group" aria-labelledby="rsvp-status-label">
+        ${['yes', 'maybe', 'no'].map(st => `<button type="button" class="rsvp-status-btn" data-status="${st}" aria-pressed="false" onclick="setRsvpStatus('${st}')">${RSVP_LABELS[st]}</button>`).join('')}
+      </div>
+
+      <label class="rsvp-field" for="rsvp-note">הערה <span style="font-weight:400; color:#94A3B8;">(לא חובה)</span></label>
+      <input id="rsvp-note" class="rsvp-input" type="text" maxlength="120" placeholder="למשל: אאחר ב-20 דקות">
+
+      <button type="button" class="ask-btn" id="rsvp-submit" onclick="submitRsvp()" style="margin-top:16px; width:100%; padding:12px;">שלח</button>
+      <div id="rsvp-msg" class="rsvp-msg" role="status"></div>
+    </div>
+
+    <div class="card">
+      <h2>מי מגיע</h2>
+      <div class="rsvp-counts">
+        <div class="rsvp-count"><strong style="color:#16A34A;">${count('yes')}</strong><span>מגיעים</span></div>
+        <div class="rsvp-count"><strong style="color:#D97706;">${count('maybe')}</strong><span>אולי</span></div>
+        <div class="rsvp-count"><strong style="color:#DC2626;">${count('no')}</strong><span>לא מגיעים</span></div>
+        <div class="rsvp-count"><strong style="color:#64748B;">${noAnswer}</strong><span>טרם אישרו</span></div>
+      </div>
+    </div>
+    <div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:16px;">
+      ${teamsWithPlayers.map(t => teamCard(t.name, t.color || '#94A3B8', DB.players.filter(p => p.teamId === t.id))).join('')}
+      ${teamCard('ללא קבוצה', '#94A3B8', noTeam)}
+      ${guests.length ? `<div class="card" style="padding:16px;">
+        <h3 style="font-size:15px; margin-bottom:10px;">מחליפים / לא ברשימה</h3>
+        <div class="table-wrap"><table><tbody>
+          ${guests.map(g => `<tr><td>${escHtml(g.name)}${g.note ? `<div style="font-size:12px; color:#64748B; white-space:normal;">${escHtml(g.note)}</div>` : ''}</td><td style="text-align:left;">${pill(g)}</td></tr>`).join('')}
+        </tbody></table></div>
+      </div>` : ''}
+    </div>`;
+  onRsvpPlayerChange();
+}
+
+function changeRsvpDate(d) {
+  rsvpDate = d;
+  rsvpStatus = null;
+  loadRsvpRows();
+}
+
+// Pre-fills status + note with the player's existing answer, so re-opening
+// the form shows what they already sent.
+function onRsvpPlayerChange() {
+  const pid = (document.getElementById('rsvp-player') || {}).value || '';
+  document.getElementById('rsvp-guest-wrap').style.display = pid === '__guest' ? 'block' : 'none';
+  const existing = pid && pid !== '__guest' ? rsvpRows.find(r => r.playerId === pid) : null;
+  rsvpStatus = existing ? existing.status : null;
+  document.getElementById('rsvp-note').value = existing ? (existing.note || '') : '';
+  document.querySelectorAll('.rsvp-status-btn').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.status === rsvpStatus)));
+  const msg = document.getElementById('rsvp-msg');
+  if (existing) showRsvpMsg(`כבר אישרת: ${RSVP_LABELS[existing.status]}. אפשר לשנות ולשלוח שוב.`, 'info');
+  else msg.style.display = 'none';
+}
+
+function setRsvpStatus(st) {
+  rsvpStatus = st;
+  document.querySelectorAll('.rsvp-status-btn').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.status === st)));
+}
+
+function showRsvpMsg(text, kind) {
+  const msg = document.getElementById('rsvp-msg');
+  msg.textContent = text;
+  msg.style.display = 'block';
+  msg.style.background = kind === 'error' ? '#FEE2E2' : kind === 'ok' ? '#DCFCE7' : '#F0F9FF';
+  msg.style.color = kind === 'error' ? '#B91C1C' : kind === 'ok' ? '#15803D' : '#0369A1';
+}
+
+async function submitRsvp() {
+  const pid = document.getElementById('rsvp-player').value;
+  const note = document.getElementById('rsvp-note').value.trim().slice(0, 120);
+  if (!pid) return showRsvpMsg('יש לבחור שם מהרשימה.', 'error');
+  let name, phone = '', teamId = '', playerId = null, docId;
+  if (pid === '__guest') {
+    name = document.getElementById('rsvp-guest-name').value.trim().slice(0, 60);
+    phone = document.getElementById('rsvp-guest-phone').value.trim().slice(0, 20);
+    if (name.length < 2) return showRsvpMsg('יש למלא שם מלא.', 'error');
+    if (!/^[0-9+\-\s]{9,20}$/.test(phone)) return showRsvpMsg('יש למלא מספר טלפון תקין.', 'error');
+    // Same guest name re-submitting updates their earlier answer instead of
+    // adding a duplicate row.
+    const prevGuest = rsvpRows.find(r => !r.playerId && (r.name || '').trim() === name);
+    docId = prevGuest ? prevGuest.id : `${rsvpDate}__guest_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  } else {
+    const p = rsvpDB.players.find(x => x.id === pid);
+    if (!p) return showRsvpMsg('השחקן לא נמצא — רענן את הדף ונסה שוב.', 'error');
+    name = p.name; teamId = p.teamId || ''; playerId = p.id;
+    docId = `${rsvpDate}__${p.id}`;
+  }
+  if (!rsvpStatus) return showRsvpMsg('יש לבחור: מגיע / אולי / לא מגיע.', 'error');
+  if (!fdb || typeof firebase === 'undefined') return showRsvpMsg('אין חיבור כרגע — נסה לרענן.', 'error');
+
+  const btn = document.getElementById('rsvp-submit');
+  btn.disabled = true; btn.textContent = 'שולח...';
+  try {
+    if (!firebase.auth().currentUser) await firebase.auth().signInAnonymously();
+    const now = new Date().toISOString();
+    const prev = rsvpRows.find(r => r.id === docId);
+    const row = { id: docId, date: rsvpDate, playerId, name, teamId, phone, status: rsvpStatus, note, createdAt: prev ? prev.createdAt : now, updatedAt: now };
+    await fdb.collection('rsvps').doc(docId).set(row);
+    localStorage.setItem('rsvpPlayerId', pid);
+    rsvpRows = rsvpRows.filter(r => r.id !== docId).concat(row);
+    const statusText = RSVP_LABELS[rsvpStatus];
+    renderRsvp();
+    showRsvpMsg(`תודה ${name}! נרשמת כ"${statusText}" למחזור ${fmtDate(rsvpDate)}.`, 'ok');
+  } catch (e) {
+    console.warn('submitRsvp:', e.message);
+    showRsvpMsg('השליחה נכשלה — בדוק חיבור ונסה שוב.', 'error');
+    btn.disabled = false; btn.textContent = 'שלח';
+  }
+}
+
 async function boot() {
   document.getElementById('footer-year').textContent = new Date().getFullYear();
 
@@ -1477,13 +1735,16 @@ async function boot() {
         document.getElementById('league-logo').innerHTML = `<img src="${settings.logoData}" alt="">`;
       }
     }
-    renderContent({
+    const DB = {
       teams: t.docs.map(d => d.data()),
       players: p.docs.map(d => d.data()),
       schedule: s.docs.map(d => d.data()),
       results: r.docs.map(d => d.data()),
       settings
-    });
+    };
+    renderContent(DB);
+    initRsvp(DB);
+    if (location.hash === '#rsvp') switchTab('rsvp');
   } catch(e) {
     console.warn('Load error:', e.message);
     document.getElementById('content').innerHTML = `<div class="config-msg">&#x26A0;&#xFE0F; שגיאה בטעינת נתוני הליגה. נסה לרענן את הדף מאוחר יותר.</div>`;

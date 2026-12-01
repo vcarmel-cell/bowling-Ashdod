@@ -223,6 +223,7 @@ input[type="number"].score-input { text-align: center; padding: 8px 4px; font-we
       <a onclick="showPage('results')" id="nav-results"><span class="icon">&#x1F3AF;</span><span>תוצאות</span></a>
       <a onclick="showPage('practice')" id="nav-practice"><span class="icon">&#x1F3B3;</span><span>ניקוד אישי</span></a>
       <a onclick="showPage('standings')" id="nav-standings"><span class="icon">&#x1F3C6;</span><span>דירוג וסטטיסטיקות</span></a>
+      <a onclick="showPage('rsvps')" id="nav-rsvps"><span class="icon">&#x2705;</span><span>אישורי הגעה</span></a>
       <a onclick="showPage('questions')" id="nav-questions"><span class="icon">&#x1F4AC;</span><span>שאלות מבקרים</span></a>
       <a onclick="showPage('settings')" id="nav-settings"><span class="icon">&#x2699;&#xFE0F;</span><span>הגדרות</span></a>
     </div>
@@ -365,6 +366,23 @@ input[type="number"].score-input { text-align: center; padding: 8px 4px; font-we
           <tbody id="standings-players-tbody"></tbody>
         </table></div>
       </div>
+    </div>
+
+    <!-- RSVPS -->
+    <div id="page-rsvps" class="page">
+      <div class="page-header">
+        <div><h1>&#x2705; אישורי הגעה</h1><p>תשובות שהשחקנים שלחו מטופס "אישור הגעה" בדף הציבור (index.html#rsvp)</p></div>
+        <button class="btn btn-secondary" onclick="renderRsvps()">&#x1F504; רענן</button>
+      </div>
+      <div class="card">
+        <label style="font-size:13px; font-weight:600;">מחזור:</label>
+        <select id="rsvps-date" onchange="renderRsvps()" style="margin-right:8px; padding:6px 10px; border-radius:8px; border:1px solid #CBD5E1; font-family:inherit; font-size:14px;"></select>
+        <div id="rsvps-summary" style="margin-top:12px; font-size:14px;"></div>
+      </div>
+      <div class="card"><div class="table-wrap"><table>
+        <thead><tr><th>שחקן</th><th>קבוצה</th><th>סטטוס</th><th>הערה</th><th>טלפון</th><th>עודכן</th><th></th></tr></thead>
+        <tbody id="rsvps-tbody"><tr><td colspan="7" style="text-align:center; color:#94A3B8;">פתח את העמוד כדי לטעון</td></tr></tbody>
+      </table></div></div>
     </div>
 
     <!-- VISITOR QUESTIONS -->
@@ -1052,6 +1070,7 @@ const RENDERERS = {
   results: renderResults,
   practice: renderPracticePage,
   standings: renderStandings,
+  rsvps: renderRsvps,
   questions: renderVisitorQuestions,
   settings: renderSettings,
   'result-entry': null
@@ -1059,7 +1078,7 @@ const RENDERERS = {
 
 // 'admin' or 'scorer' — set at login. A scorer only gets the results pages.
 let currentRole = 'admin';
-const SCORER_PAGES = ['results', 'result-entry', 'practice'];
+const SCORER_PAGES = ['results', 'result-entry', 'practice', 'rsvps'];
 
 function showPage(p) {
   if (currentRole === 'scorer' && !SCORER_PAGES.includes(p)) p = 'results';
@@ -3234,6 +3253,77 @@ async function renderVisitorQuestions() {
   } catch (e) {
     tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:#EF4444;">שגיאה בטעינה: ${e.message}</td></tr>`;
   }
+}
+
+// Round RSVPs — written by visitors from index.html's "אישור הגעה" tab,
+// one doc per (date, player) in `rsvps`. Like dataQuestions, fetched fresh
+// on demand rather than folded into the core DB sync.
+function rsvpEsc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+async function renderRsvps() {
+  const tbody = document.getElementById('rsvps-tbody');
+  const sel = document.getElementById('rsvps-date');
+  const summary = document.getElementById('rsvps-summary');
+  if (!tbody || !sel) return;
+  // Round list: every scheduled date, newest first; default = the next
+  // upcoming round (or the latest one if nothing is upcoming).
+  const d = new Date();
+  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const dates = [...new Set(DB.schedule.map(s => s.date).filter(Boolean))].sort();
+  const prevValue = sel.value;
+  const defaultDate = dates.find(x => x >= today) || dates[dates.length - 1] || '';
+  sel.innerHTML = [...dates].reverse().map(x => {
+    const round = (DB.schedule.find(s => s.date === x && s.round) || {}).round;
+    return `<option value="${x}">${fmtDate(x)}${round ? ' — ' + rsvpEsc(round) : ''}</option>`;
+  }).join('') || '<option value="">אין מחזורים בלוח</option>';
+  sel.value = dates.includes(prevValue) ? prevValue : defaultDate;
+  const date = sel.value;
+  if (!date) { tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:#94A3B8;">אין מחזורים בלוח המשחקים</td></tr>'; summary.innerHTML = ''; return; }
+  if (!fdb) { tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:#94A3B8;">אין חיבור לענן כרגע</td></tr>'; return; }
+  tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:#94A3B8;">טוען...</td></tr>';
+  try {
+    const snap = await fdb.collection('rsvps').where('date', '==', date).get();
+    const rows = snap.docs.map(x => x.data());
+    const byPid = {};
+    rows.forEach(r => { if (r.playerId) byPid[r.playerId] = r; });
+    const labels = { yes: ['מגיע', 'badge-green'], maybe: ['אולי', 'badge-yellow'], no: ['לא מגיע', 'badge-red'] };
+    const order = { yes: 0, maybe: 1, no: 2 };
+    // Every roster player appears (answered or not), plus guests.
+    const lines = DB.players.map(p => ({ p, r: byPid[p.id] || null }))
+      .concat(rows.filter(r => !r.playerId || !DB.players.some(p => p.id === r.playerId)).map(r => ({ p: null, r })));
+    lines.sort((a, b) => {
+      const ta = a.p ? teamName(a.p.teamId) : 'תתת', tb = b.p ? teamName(b.p.teamId) : 'תתת';
+      return ta.localeCompare(tb, 'he') || (a.r ? order[a.r.status] : 3) - (b.r ? order[b.r.status] : 3);
+    });
+    const cnt = st => rows.filter(r => r.status === st).length;
+    const pending = DB.players.filter(p => !byPid[p.id]).length;
+    summary.innerHTML = `<span class="badge badge-green">מגיעים: ${cnt('yes')}</span> <span class="badge badge-yellow">אולי: ${cnt('maybe')}</span> <span class="badge badge-red">לא מגיעים: ${cnt('no')}</span> <span class="badge">טרם אישרו: ${pending}</span>`;
+    tbody.innerHTML = lines.map(({ p, r }) => {
+      const name = p ? p.name : (r.name || '—');
+      const team = p ? (p.teamId ? `<span class="color-dot" style="background:${teamColor(p.teamId)}"></span>${teamName(p.teamId)}` : '—') : '<span style="color:#94A3B8;">מחליף / לא ברשימה</span>';
+      const st = r && labels[r.status] ? `<span class="badge ${labels[r.status][1]}">${labels[r.status][0]}</span>` : '<span style="color:#94A3B8;">טרם אישר</span>';
+      const when = r && r.updatedAt ? new Date(r.updatedAt).toLocaleString('he-IL') : '';
+      return `<tr>
+        <td>${rsvpEsc(name)}</td>
+        <td>${team}</td>
+        <td>${st}</td>
+        <td style="white-space:normal;">${r ? rsvpEsc(r.note || '') : ''}</td>
+        <td dir="ltr">${r ? rsvpEsc(r.phone || '') : ''}</td>
+        <td style="white-space:nowrap; font-size:12px;">${when}</td>
+        <td>${r && currentRole === 'admin' ? `<button class="btn btn-danger btn-sm" onclick="deleteRsvp('${rsvpEsc(r.id)}')">מחק</button>` : ''}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="7" style="text-align:center; color:#94A3B8;">אין שחקנים</td></tr>';
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:#EF4444;">שגיאה בטעינה: ${rsvpEsc(e.message)}</td></tr>`;
+  }
+}
+
+function deleteRsvp(id) {
+  confirmAction('מחיקת אישור הגעה', 'למחוק את התשובה הזו?', () => {
+    fbDel('rsvps', id).then(() => renderRsvps()).catch(e => toast('שגיאה במחיקה: ' + e.message));
+  });
 }
 
 function deleteVisitorQuestion(id) {
